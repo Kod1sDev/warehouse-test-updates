@@ -52,8 +52,14 @@ jobs:
           gh release download "$LATEST" -R "$REPO" -p warehouse-test.apk -D stable
           "$TOOLS/apksigner" verify --print-certs stable/warehouse-test.apk > stable-cert.txt
           "$TOOLS/apksigner" verify --print-certs candidate/warehouse-test.apk > candidate-cert.txt
-          grep -q 'certificate SHA-256 digest:' stable-cert.txt
-          diff <(grep 'certificate SHA-256 digest:' stable-cert.txt) <(grep 'certificate SHA-256 digest:' candidate-cert.txt)
+          python3 - <<'PY'
+          import pathlib, re
+          def signer_digest(filename):
+              digests = re.findall(r'certificate SHA-256 digest:\\s*([0-9a-fA-F]{64})\\b', pathlib.Path(filename).read_text(), re.IGNORECASE)
+              assert digests and len(set(d.lower() for d in digests)) == 1, f'Missing or inconsistent signer in {filename}'
+              return digests[0].lower()
+          assert signer_digest('stable-cert.txt') == signer_digest('candidate-cert.txt'), 'TEST signing certificate mismatch'
+          PY
           "$TOOLS/aapt" dump badging candidate/warehouse-test.apk > badging.txt
           gh api --paginate "repos/$REPO/releases?per_page=100" --jq '.[].tag_name' > tags.txt
           python3 - <<'PY'
