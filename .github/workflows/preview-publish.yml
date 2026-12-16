@@ -1,0 +1,95 @@
+name: Publish TEST preview
+on:
+  workflow_dispatch:
+    inputs:
+      build:
+        description: Candidate build number
+        required: true
+        type: string
+      channel:
+        description: Preview channel
+        required: true
+        type: string
+      sha256:
+        description: SHA-256 verified against private CI artifact
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: preview-publisher
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'Kod1sDev/warehouse-test-updates' && github.ref == 'refs/heads/main'
+    environment: test-preview-publish
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Verify candidate and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD: ${{ inputs.build }}
+          CHANNEL: ${{ inputs.channel }}
+          DIGEST: ${{ inputs.sha256 }}
+          KEY_BASE64: ${{ secrets.PREVIEW_ANDROID_KEYSTORE_BASE64 }}
+          KEY_PASSWORD: ${{ secrets.PREVIEW_ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.PREVIEW_ANDROID_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$BUILD" =~ ^[1-9][0-9]{0,9}$ ]]
+          (( BUILD <= 2100000000 ))
+          [[ "$CHANNEL" =~ ^preview-[a-z0-9][a-z0-9-]{0,62}$ ]]
+          [[ "$CHANNEL" != preview-build-* && "$CHANNEL" != preview-candidate-* ]]
+          [[ "$DIGEST" =~ ^[0-9a-f]{64}$ ]]
+          REPO="$GITHUB_REPOSITORY"
+          CANDIDATE="preview-candidate-$BUILD"
+          TAG="preview-build-$BUILD"
+          gh release view "$CANDIDATE" -R "$REPO" --json isDraft,isPrerelease --jq '.isDraft and .isPrerelease' | grep -qx true
+          mkdir candidate stable signed
+          gh release download "$CANDIDATE" -R "$REPO" -p app-debug.apk -D candidate
+          echo "$DIGEST  candidate/app-debug.apk" | sha256sum -c -
+          TOOLS=$(find "${ANDROID_HOME:?}/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          "$TOOLS/aapt" dump badging candidate/app-debug.apk > badging.txt
+          python3 - <<'PY'
+          import os,re,pathlib
+          m=re.search(r"package: name='([^']+)' versionCode='([^']+)' versionName='([^']+)'",pathlib.Path('badging.txt').read_text())
+          assert m and m[1]=='com.example.warehouse_manager.dev' and m[2]==os.environ['BUILD']
+          assert re.fullmatch(r'\d+\.\d+\.\d+',m[3])
+          pathlib.Path('version-name').write_text(m[3])
+          PY
+          LATEST=$(gh api "repos/$REPO/releases/latest" --jq .tag_name)
+          [[ "$LATEST" =~ ^test-[0-9]+$ ]]
+          gh release download "$LATEST" -R "$REPO" -p warehouse-test.apk -D stable
+          "$TOOLS/apksigner" verify --print-certs stable/warehouse-test.apk > stable-cert.txt
+          KEY="$RUNNER_TEMP/preview.jks"
+          trap 'rm -f "$KEY"' EXIT
+          test -n "$KEY_BASE64" && test -n "$KEY_PASSWORD" && test -n "$KEY_ALIAS"
+          printf '%s' "$KEY_BASE64" | base64 --decode > "$KEY"
+          "$TOOLS/apksigner" sign --ks "$KEY" --ks-key-alias "$KEY_ALIAS" --ks-pass env:KEY_PASSWORD --key-pass env:KEY_PASSWORD --out signed/warehouse-test.apk candidate/app-debug.apk
+          "$TOOLS/apksigner" verify --print-certs signed/warehouse-test.apk > signed-cert.txt
+          diff <(grep 'certificate SHA-256 digest:' stable-cert.txt) <(grep 'certificate SHA-256 digest:' signed-cert.txt)
+          grep -q 'certificate SHA-256 digest:' signed-cert.txt
+          "$TOOLS/zipalign" -c 4 signed/warehouse-test.apk
+          (cd signed && sha256sum warehouse-test.apk > sha256.txt)
+          gh api --paginate "repos/$REPO/releases?per_page=100" --jq '.[].tag_name' > tags.txt
+          python3 - <<'PY'
+          import os,re,json,pathlib
+          b=int(os.environ['BUILD'])
+          for t in pathlib.Path('tags.txt').read_text().splitlines():
+              m=re.fullmatch(r'(?:test|preview-build)-(\d+)',t)
+              assert not m or int(m[1])<b
+          pathlib.Path('signed/version.json').write_text(json.dumps(dict(applicationId='com.example.warehouse_manager.dev',version=pathlib.Path('version-name').read_text(),buildNumber=b,channel=os.environ['CHANNEL'],apkUrl=f'https://github.com/Kod1sDev/warehouse-test-updates/releases/download/preview-build-{b}/warehouse-test.apk',sha256=pathlib.Path('signed/sha256.txt').read_text().split()[0])))
+          PY
+          gh release create "$TAG" signed/warehouse-test.apk signed/version.json signed/sha256.txt -R "$REPO" --draft --prerelease --latest=false --title "TEST preview $BUILD" --notes "Channel: $CHANNEL"
+          gh release edit "$TAG" -R "$REPO" --draft=false --prerelease --latest=false
+          if gh release view "$CHANNEL" -R "$REPO" --json isDraft,isPrerelease > channel.json; then
+            jq -e '.isPrerelease and (.isDraft|not)' channel.json
+            gh release upload "$CHANNEL" signed/version.json -R "$REPO" --clobber
+          else
+            gh release create "$CHANNEL" signed/version.json -R "$REPO" --prerelease --latest=false --title "$CHANNEL" --notes "TEST preview channel"
+          fi
+          [[ "$(gh api "repos/$REPO/releases/latest" --jq .tag_name)" =~ ^test-[0-9]+$ ]]
