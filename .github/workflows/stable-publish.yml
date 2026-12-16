@@ -2,6 +2,10 @@ name: Publish TEST stable
 on:
   workflow_dispatch:
     inputs:
+      publish:
+        description: Promote verified stable draft (recovery only)
+        type: boolean
+        default: false
       build:
         description: Stable draft build number
         required: true
@@ -28,6 +32,7 @@ jobs:
       - name: Verify signed candidate and promote
         env:
           GH_TOKEN: ${{ github.token }}
+          PUBLISH: ${{ inputs.publish }}
           BUILD: ${{ github.event.client_payload.build || inputs.build }}
           DIGEST: ${{ github.event.client_payload.sha256 || inputs.sha256 }}
         run: |
@@ -67,7 +72,7 @@ jobs:
               match = re.fullmatch(r'(?:test|preview-build)-(\d+)', tag)
               assert not match or int(match[1]) < b
           PY
-          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$PUBLISH" != true ]]; then
             echo "Verification complete; no release published." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
