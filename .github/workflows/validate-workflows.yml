@@ -1,0 +1,33 @@
+name: Validate release workflows
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/**'
+permissions:
+  contents: read
+jobs:
+  syntax:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate YAML, Bash and embedded Python
+        run: |
+          python3 - <<'PY'
+          import pathlib, subprocess, re, yaml
+          for path in pathlib.Path('.github/workflows').glob('*.yml'):
+              doc = yaml.safe_load(path.read_text())
+              assert isinstance(doc['jobs'], dict), path
+              for job in doc['jobs'].values():
+                  for step in job.get('steps', []):
+                      script = step.get('run')
+                      if not script:
+                          continue
+                      script = re.sub(r'\$\{\{.*?\}\}', 'placeholder', script)
+                      subprocess.run(['bash', '-n'], input=script, text=True, check=True)
+                      for code in re.findall(r"<<'PY'\n(.*?)\nPY(?:\n|$)", script, re.S):
+                          compile(code, str(path), 'exec')
+              print(f'Validated {path}')
+          PY
