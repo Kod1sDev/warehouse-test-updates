@@ -17,7 +17,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: preview-publisher
+  group: test-release-publisher
   cancel-in-progress: false
 jobs:
   publish:
