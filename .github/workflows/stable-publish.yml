@@ -1,5 +1,15 @@
 name: Publish TEST stable
 on:
+  workflow_dispatch:
+    inputs:
+      build:
+        description: Stable draft build number
+        required: true
+        type: string
+      sha256:
+        description: Verified candidate SHA-256
+        required: true
+        type: string
   repository_dispatch:
     types: [test-stable-candidate]
 permissions:
@@ -18,8 +28,8 @@ jobs:
       - name: Verify signed candidate and promote
         env:
           GH_TOKEN: ${{ github.token }}
-          BUILD: ${{ github.event.client_payload.build }}
-          DIGEST: ${{ github.event.client_payload.sha256 }}
+          BUILD: ${{ github.event.client_payload.build || inputs.build }}
+          DIGEST: ${{ github.event.client_payload.sha256 || inputs.sha256 }}
         run: |
           set -euo pipefail
           [[ "$BUILD" =~ ^[1-9][0-9]{0,9}$ ]]
@@ -57,5 +67,9 @@ jobs:
               match = re.fullmatch(r'(?:test|preview-build)-(\d+)', tag)
               assert not match or int(match[1]) < b
           PY
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            echo "Verification complete; no release published." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           gh release edit "$TAG" -R "$REPO" --draft=false --latest
           test "$(gh api "repos/$REPO/releases/latest" --jq .tag_name)" = "$TAG"
