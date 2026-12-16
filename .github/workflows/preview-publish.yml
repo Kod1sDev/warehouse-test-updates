@@ -79,7 +79,7 @@ jobs:
           python3 - <<'PY'
           import pathlib, re
           def signer_digest(filename):
-              digests = re.findall(r'certificate SHA-256 digest:\\s*([0-9a-fA-F]{64})\\b', pathlib.Path(filename).read_text(), re.IGNORECASE)
+              digests = re.findall(r'certificate SHA-256 digest:\s*([0-9a-fA-F]{64})\b', pathlib.Path(filename).read_text(), re.IGNORECASE)
               assert digests and len(set(d.lower() for d in digests)) == 1, f'Missing or inconsistent signer in {filename}'
               return digests[0].lower()
           assert signer_digest('stable-cert.txt') == signer_digest('signed-cert.txt'), 'TEST signing certificate mismatch'
