@@ -76,8 +76,14 @@ jobs:
           printf '%s' "$KEY_BASE64" | base64 --decode > "$KEY"
           "$TOOLS/apksigner" sign --ks "$KEY" --ks-key-alias "$KEY_ALIAS" --ks-pass env:KEY_PASSWORD --key-pass env:KEY_PASSWORD --out signed/warehouse-test.apk candidate/app-debug.apk
           "$TOOLS/apksigner" verify --print-certs signed/warehouse-test.apk > signed-cert.txt
-          diff <(grep 'certificate SHA-256 digest:' stable-cert.txt) <(grep 'certificate SHA-256 digest:' signed-cert.txt)
-          grep -q 'certificate SHA-256 digest:' signed-cert.txt
+          python3 - <<'PY'
+          import pathlib, re
+          def signer_digest(filename):
+              digests = re.findall(r'certificate SHA-256 digest:\\s*([0-9a-fA-F]{64})\\b', pathlib.Path(filename).read_text(), re.IGNORECASE)
+              assert digests and len(set(d.lower() for d in digests)) == 1, f'Missing or inconsistent signer in {filename}'
+              return digests[0].lower()
+          assert signer_digest('stable-cert.txt') == signer_digest('signed-cert.txt'), 'TEST signing certificate mismatch'
+          PY
           "$TOOLS/zipalign" -c 4 signed/warehouse-test.apk
           (cd signed && sha256sum warehouse-test.apk > sha256.txt)
           gh api --paginate "repos/$REPO/releases?per_page=100" --jq '.[].tag_name' > tags.txt
